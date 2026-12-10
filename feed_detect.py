@@ -8,59 +8,90 @@ INPUT_DIR = Path("dataset/feed_samples")
 OUTPUT_DIR = INPUT_DIR / "results"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-def detect_feed(image):
-    # 只分析豬舍地面，排除上方介面與下方按鈕
-    ground = image[430:930, 0:720]
 
-    # 轉換成 HSV 色彩
+def detect_feed(image):
+
+    # 只分析飼料主要出現的地面區域
+    y_start = 480
+    y_end = 900
+    ground = image[y_start:y_end, 0:720]
+
+    # HSV 色彩轉換
     hsv = cv2.cvtColor(ground, cv2.COLOR_BGR2HSV)
 
-    # 初步篩選黃色、淡黃色區域
-    lower = np.array([15, 30, 150])
-    upper = np.array([40, 200, 255])
+    # 篩選明亮的淡黃色區域
+    lower = np.array([18, 65, 190])
+    upper = np.array([38, 145, 255])
+
     mask = cv2.inRange(hsv, lower, upper)
 
-    # 合併相鄰的飼料顆粒
-    kernel = np.ones((5, 5), np.uint8)
+    # 合併同一堆飼料的顆粒
+    kernel = cv2.getStructuringElement(
+        cv2.MORPH_ELLIPSE, (9, 9)
+    )
+
     mask = cv2.morphologyEx(
         mask, cv2.MORPH_CLOSE, kernel, iterations=2
     )
-    mask = cv2.dilate(mask, kernel, iterations=1)
 
-    # 尋找輪廓
-    contours, _ = cv2.findContours(
-        mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+    mask = cv2.dilate(
+        mask, kernel, iterations=1
+    )
+
+    # 尋找連通區域
+    num_labels, labels, stats, centers = (
+        cv2.connectedComponentsWithStats(mask, 8)
     )
 
     result = image.copy()
-    count = 0
+    candidates = []
 
-    for contour in contours:
-        x, y, w, h = cv2.boundingRect(contour)
-        area = cv2.contourArea(contour)
+    for i in range(1, num_labels):
 
-        # 初步排除太小或太大的區域
-        if 200 < area < 6000 and 25 < w < 115 and 12 < h < 90:
-            count += 1
+        x, y, w, h, area = stats[i]
 
-            # 加回地面裁切區的座標
-            y += 430
+        # 篩選符合飼料堆大小的區域
+        if (
+            1000 < area < 6000
+            and 55 < w < 130
+            and 30 < h < 90
+	    and y > 70
+        ):
+            candidates.append((x, y, w, h, area))
 
-            cv2.rectangle(
-                result, (x, y), (x + w, y + h),
-                (0, 255, 0), 2
-            )
+    # 由上到下、由左到右排序
+    candidates.sort(key=lambda item: (item[1], item[0]))
 
-            cv2.putText(
-                result, str(count), (x, y - 5),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.7, (0, 255, 0), 2
-            )
+    # 繪製辨識框
+    for count, (x, y, w, h, area) in enumerate(
+        candidates, start=1
+    ):
 
-    return count, result, mask
+        y += y_start
+
+        cv2.rectangle(
+            result,
+            (x, y),
+            (x + w, y + h),
+            (0, 255, 0),
+            2
+        )
+
+        cv2.putText(
+            result,
+            str(count),
+            (x, y - 5),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.7,
+            (0, 255, 0),
+            2
+        )
+
+    return len(candidates), result, mask
 
 
 def main():
+
     files = sorted(INPUT_DIR.glob("*.png"))
 
     if not files:
@@ -68,20 +99,27 @@ def main():
         return
 
     for file in files:
+
         image = cv2.imread(str(file))
 
         if image is None:
             print("圖片讀取失敗：", file.name)
             continue
 
+        if image.shape[1] != 720 or image.shape[0] != 1280:
+            print("圖片尺寸不符，暫不辨識：", file.name)
+            continue
+
         count, result, mask = detect_feed(image)
 
         cv2.imwrite(
-            str(OUTPUT_DIR / file.name), result
+            str(OUTPUT_DIR / file.name),
+            result
         )
 
         cv2.imwrite(
-            str(OUTPUT_DIR / (file.stem + "_mask.png")), mask
+            str(OUTPUT_DIR / (file.stem + "_mask.png")),
+            mask
         )
 
         print("----------------------------")
@@ -90,7 +128,7 @@ def main():
         print("結果已儲存")
 
     print("----------------------------")
-    print("第一輪辨識完成！")
+    print("第二輪辨識完成！")
     print("請檢查 dataset/feed_samples/results")
 
 
